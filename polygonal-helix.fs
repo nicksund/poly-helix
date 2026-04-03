@@ -202,7 +202,7 @@ export const polygonalHelix = defineFeature(function(context is Context, id is I
         definition.showStartEndProfiles is boolean;
     }
     {
-        // Body — placeholder, will be implemented in Task 2
+        doPolygonalHelix(context, id, definition);
     },
     {
         initEntities : qNothing(),
@@ -230,4 +230,253 @@ export function polyHelixManipulatorChange(context is Context, definition is map
 export function polyHelixEditingLogic(context is Context, id is Id, oldDefinition is map, definition is map) returns map
 {
     return definition;
+}
+
+// ============ Main Body ============
+
+function doPolygonalHelix(context is Context, id is Id, definition is map)
+{
+    var data;
+    if (definition.axisType == AxisType.AXIS)
+    {
+        data = getAxisData(context, id, definition);
+    }
+    else
+    {
+        throw regenError("This axis type is not yet supported");
+    }
+
+    var height is ValueWithUnits = data.height;
+    if (definition.pathType == PathType.TURNS_PITCH)
+    {
+        height = definition.revolutions * definition.helicalPitch;
+    }
+
+    var revolutions is number;
+    if (definition.pathType == PathType.TURNS || definition.pathType == PathType.TURNS_PITCH)
+    {
+        revolutions = definition.revolutions;
+    }
+    else
+    {
+        revolutions = abs(height / definition.helicalPitch);
+    }
+
+    var startAngle is ValueWithUnits = 0 * degree;
+    if (definition.startType == StartType.START_ANGLE)
+    {
+        startAngle = definition.startAngle;
+    }
+    else
+    {
+        const startPtWorld = evVertexPoint(context, { "vertex" : definition.startPoint });
+        const startPtLocal = fromWorld(data.localCoordSys, startPtWorld);
+        startAngle = atan2(startPtLocal[1], startPtLocal[0]);
+    }
+
+    const points = generateHelixPoints(data.localCoordSys, data.numSides,
+        data.startCircumradius, data.endCircumradius, height, revolutions,
+        startAngle, definition.handedness, definition.cornerRadius, definition.pointsPerTurn);
+
+    opFitSpline(context, id + "spline", { "points" : points });
+
+    transformResultIfNecessary(context, id, data.remainingTransform);
+}
+
+// ============ Axis Data Extraction ============
+
+function getAxisData(context is Context, id is Id, definition is map) returns map
+{
+    const remainingTransform = getRemainderPatternTransform(context, { "references" : definition.axis });
+
+    var axisObj;
+    try silent
+    {
+        axisObj = evAxis(context, { "axis" : definition.axis });
+    }
+    catch
+    {
+        throw regenError(ErrorStringEnum.HELIX_INPUT_AXIS, ["axis"]);
+    }
+
+    const boxResult = evBox3d(context, {
+            "topology" : definition.axis,
+            "cSys" : coordSystem(axisObj.origin, perpendicularVector(axisObj.direction), axisObj.direction)
+    });
+    const axisLength = boxResult.maxCorner[2] - boxResult.minCorner[2];
+
+    axisObj.origin -= (definition.oppositeOrigin ? -(axisLength / 2) : (axisLength / 2)) * axisObj.direction;
+
+    axisObj.direction = (definition.oppositeDirection != definition.oppositeOrigin) ? -axisObj.direction : axisObj.direction;
+
+    var localCoordSys = coordSystem(axisObj.origin, perpendicularVector(axisObj.direction), axisObj.direction);
+    localCoordSys = coordSystem(alignCanonically(context, plane(localCoordSys)));
+
+    const numSides = definition.numSides;
+
+    var startCircumradius;
+    if (definition.startType == StartType.START_ANGLE)
+    {
+        startCircumradius = circumradiusFromSideLength(definition.sideLength, numSides);
+    }
+    else
+    {
+        const startPtWorld = evVertexPoint(context, { "vertex" : definition.startPoint });
+        const startPtLocal = fromWorld(localCoordSys, startPtWorld);
+        startCircumradius = norm(vector(startPtLocal[0], startPtLocal[1], 0 * meter));
+    }
+
+    var endCircumradius = startCircumradius;
+    if (definition.endSideLengthToggle && definition.pathType != PathType.TURNS_PITCH &&
+        definition.endType == EndType.HEIGHT)
+    {
+        endCircumradius = circumradiusFromSideLength(definition.endSideLength, numSides);
+    }
+
+    var height = 0 * meter;
+    if (definition.pathType == PathType.TURNS_PITCH)
+    {
+        height = definition.revolutions * definition.helicalPitch;
+    }
+    else if (definition.endType == EndType.HEIGHT)
+    {
+        height = definition.height;
+    }
+    else
+    {
+        const endPtWorld = evVertexPoint(context, { "vertex" : definition.endPoint });
+        const endPtLocal = fromWorld(localCoordSys, endPtWorld);
+        height = abs(endPtLocal[2]);
+    }
+
+    return {
+        "localCoordSys" : localCoordSys,
+        "numSides" : numSides,
+        "startCircumradius" : startCircumradius,
+        "endCircumradius" : endCircumradius,
+        "height" : height,
+        "remainingTransform" : remainingTransform
+    };
+}
+
+// ============ Math Helpers ============
+
+function circumradiusFromSideLength(sideLength is ValueWithUnits, numSides is number) returns ValueWithUnits
+{
+    return sideLength / (2 * sin(PI / numSides * radian));
+}
+
+function sideLengthFromCircumradius(circumradius is ValueWithUnits, numSides is number) returns ValueWithUnits
+{
+    return 2 * circumradius * sin(PI / numSides * radian);
+}
+
+function maxCornerRadius(circumradius is ValueWithUnits, numSides is number) returns ValueWithUnits
+{
+    return circumradius * cos(PI / numSides * radian);
+}
+
+// ============ Polygon Position ============
+
+function getPolygonPosition(vertices is array, numSides is number, frac is number,
+    cornerRadius is ValueWithUnits, sideLength is ValueWithUnits) returns Vector
+{
+    const edgeParam = frac * numSides;
+    var edgeIndex is number = floor(edgeParam);
+    if (edgeIndex >= numSides)
+    {
+        edgeIndex = numSides - 1;
+    }
+    const edgeFrac = edgeParam - edgeIndex;
+
+    const v0 = vertices[edgeIndex];
+    const v1 = vertices[(edgeIndex + 1) % numSides];
+
+    if (cornerRadius > 0 * millimeter && sideLength > 0 * millimeter)
+    {
+        var cornerFrac is number = cornerRadius / sideLength;
+        cornerFrac = min(cornerFrac, 0.5);
+
+        if (edgeFrac < cornerFrac)
+        {
+            const blendT = edgeFrac / cornerFrac;
+            const smooth = 0.5 * (1 - cos(blendT * PI * radian));
+
+            const vPrev = vertices[(edgeIndex + numSides - 1) % numSides];
+            const px = vPrev[0] + (v0[0] - vPrev[0]) * (1 - cornerFrac + cornerFrac * blendT);
+            const py = vPrev[1] + (v0[1] - vPrev[1]) * (1 - cornerFrac + cornerFrac * blendT);
+            const cx = v0[0] + (v1[0] - v0[0]) * cornerFrac * blendT;
+            const cy = v0[1] + (v1[1] - v0[1]) * cornerFrac * blendT;
+
+            return vector(px * (1 - smooth) + cx * smooth, py * (1 - smooth) + cy * smooth);
+        }
+        else if (edgeFrac > (1 - cornerFrac))
+        {
+            const blendT = (edgeFrac - (1 - cornerFrac)) / cornerFrac;
+            const smooth = 0.5 * (1 - cos(blendT * PI * radian));
+
+            const vNext = vertices[(edgeIndex + 2) % numSides];
+            const cx = v0[0] + (v1[0] - v0[0]) * (1 - cornerFrac + cornerFrac * blendT);
+            const cy = v0[1] + (v1[1] - v0[1]) * (1 - cornerFrac + cornerFrac * blendT);
+            const nx = v1[0] + (vNext[0] - v1[0]) * cornerFrac * blendT;
+            const ny = v1[1] + (vNext[1] - v1[1]) * cornerFrac * blendT;
+
+            return vector(cx * (1 - smooth) + nx * smooth, cy * (1 - smooth) + ny * smooth);
+        }
+    }
+
+    return vector(v0[0] + (v1[0] - v0[0]) * edgeFrac, v0[1] + (v1[1] - v0[1]) * edgeFrac);
+}
+
+// ============ Point Generation ============
+
+function generateHelixPoints(localCoordSys is CoordSystem, numSides is number,
+    startCircumradius is ValueWithUnits, endCircumradius is ValueWithUnits,
+    height is ValueWithUnits, revolutions is number, startAngle is ValueWithUnits,
+    handedness is Direction, cornerRadius is ValueWithUnits, pointsPerTurn is number) returns array
+{
+    const sign = (handedness == Direction.CW) ? -1 : 1;
+
+    var vertexDirs is array = [];
+    for (var vi = 0; vi < numSides; vi += 1)
+    {
+        const angle = startAngle + sign * vi * (360 / numSides) * degree;
+        vertexDirs = append(vertexDirs, vector(cos(angle), sin(angle)));
+    }
+
+    const totalPoints = max(1, round(revolutions * pointsPerTurn));
+    var points is array = [];
+
+    for (var i = 0; i <= totalPoints; i += 1)
+    {
+        const t = revolutions * i / totalPoints;
+
+        var frac is number = t - floor(t);
+        if (i == totalPoints)
+        {
+            frac = revolutions - floor(revolutions);
+            if (abs(frac) < 1e-10)
+            {
+                frac = 0;
+            }
+        }
+
+        const hFrac = i / totalPoints;
+        const currentRadius = startCircumradius + (endCircumradius - startCircumradius) * hFrac;
+        const currentSideLength = sideLengthFromCircumradius(currentRadius, numSides);
+        const effectiveCornerRadius = min(cornerRadius, maxCornerRadius(currentRadius, numSides));
+
+        var vertices is array = [];
+        for (var vi = 0; vi < numSides; vi += 1)
+        {
+            vertices = append(vertices, vertexDirs[vi] * currentRadius);
+        }
+
+        const pos2d = getPolygonPosition(vertices, numSides, frac, effectiveCornerRadius, currentSideLength);
+        const z = height * hFrac;
+        const worldPt = toWorld(localCoordSys, vector(pos2d[0], pos2d[1], z));
+        points = append(points, worldPt);
+    }
+
+    return points;
 }
