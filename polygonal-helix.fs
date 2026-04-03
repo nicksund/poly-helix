@@ -218,10 +218,22 @@ export const polygonalHelix = defineFeature(function(context is Context, id is I
         showStartEndProfiles : false
     });
 
-// ============ Manipulator Change (stub) ============
+// ============ Manipulator Change ============
 
 export function polyHelixManipulatorChange(context is Context, definition is map, manipulators is map) returns map
 {
+    if (manipulators[POLY_HEIGHT_MANIPULATOR] is map)
+    {
+        const newOffset = manipulators[POLY_HEIGHT_MANIPULATOR].offset;
+        definition.oppositeDirection = newOffset < 0 * meter;
+        definition.height = abs(newOffset);
+    }
+
+    if (manipulators[POLY_DIRECTION_MANIPULATOR] is map)
+    {
+        definition.oppositeDirection = manipulators[POLY_DIRECTION_MANIPULATOR].flipped;
+    }
+
     return definition;
 }
 
@@ -252,6 +264,31 @@ function doPolygonalHelix(context is Context, id is Id, definition is map)
     else
     {
         throw regenError("Unsupported axis type");
+    }
+
+    // Manipulators
+    if (definition.axisType == AxisType.SURFACE)
+    {
+        const manipBase = toWorld(data.localCoordSys, vector(0 * meter, 0 * meter, data.height / 2));
+        addManipulators(context, id, {
+                (POLY_DIRECTION_MANIPULATOR) : flipManipulator({
+                        "base" : manipBase,
+                        "direction" : data.localCoordSys.zAxis,
+                        "flipped" : definition.oppositeDirection
+                })
+        });
+    }
+    else if (definition.endType == EndType.HEIGHT && definition.pathType != PathType.TURNS_PITCH)
+    {
+        const offset = definition.oppositeDirection ? -definition.height : definition.height;
+        addManipulators(context, id, {
+                (POLY_HEIGHT_MANIPULATOR) : linearManipulator({
+                        "base" : data.localCoordSys.origin,
+                        "direction" : data.localCoordSys.zAxis,
+                        "offset" : offset,
+                        "primaryParameterId" : "height"
+                })
+        });
     }
 
     var height is ValueWithUnits = data.height;
