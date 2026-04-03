@@ -288,6 +288,15 @@ function doPolygonalHelix(context is Context, id is Id, definition is map)
 
     opFitSpline(context, id + "spline", { "points" : points });
 
+    // Construction profiles
+    if (definition.showStartEndProfiles && isTopLevelId(id))
+    {
+        drawPolygonProfile(context, id + "startProfile", data.localCoordSys,
+            0 * meter, data.startCircumradius, data.numSides, startAngle, definition.handedness);
+        drawPolygonProfile(context, id + "endProfile", data.localCoordSys,
+            height, data.endCircumradius, data.numSides, startAngle, definition.handedness);
+    }
+
     transformResultIfNecessary(context, id, data.remainingTransform);
 }
 
@@ -709,4 +718,40 @@ function generateHelixPoints(localCoordSys is CoordSystem, numSides is number,
     }
 
     return points;
+}
+
+// ============ Construction Profiles ============
+
+function drawPolygonProfile(context is Context, sketchId is Id, localCoordSys is CoordSystem,
+    heightOffset is ValueWithUnits, circumradius is ValueWithUnits, numSides is number,
+    startAngle is ValueWithUnits, handedness is Direction)
+{
+    const sign = (handedness == Direction.CW) ? -1 : 1;
+
+    const profileOrigin = toWorld(localCoordSys, vector(0 * meter, 0 * meter, heightOffset));
+    const profilePlane = plane(profileOrigin, localCoordSys.zAxis, localCoordSys.xAxis);
+
+    var sketchVertices is array = [];
+    for (var vi = 0; vi < numSides; vi += 1)
+    {
+        const angle = startAngle + sign * vi * (360 / numSides) * degree;
+        sketchVertices = append(sketchVertices, vector(circumradius * cos(angle), circumradius * sin(angle)));
+    }
+
+    startFeature(context, sketchId);
+    const sketch = newSketchOnPlane(context, sketchId, { "sketchPlane" : profilePlane });
+
+    for (var vi = 0; vi < numSides; vi += 1)
+    {
+        const nextVi = (vi + 1) % numSides;
+        skLineSegment(sketch, "edge" ~ vi, {
+                "start" : sketchVertices[vi],
+                "end" : sketchVertices[nextVi],
+                "construction" : true
+        });
+    }
+
+    skSolve(sketch);
+    addDebugEntities(context, qCreatedBy(sketchId), DebugColor.MAGENTA);
+    abortFeature(context, sketchId);
 }
