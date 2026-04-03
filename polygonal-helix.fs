@@ -241,9 +241,13 @@ function doPolygonalHelix(context is Context, id is Id, definition is map)
     {
         data = getAxisData(context, id, definition);
     }
+    else if (definition.axisType == AxisType.CIRCLE)
+    {
+        data = getCircleData(context, id, definition);
+    }
     else
     {
-        throw regenError("This axis type is not yet supported");
+        throw regenError("Surface mode is not yet supported");
     }
 
     var height is ValueWithUnits = data.height;
@@ -354,6 +358,62 @@ function getAxisData(context is Context, id is Id, definition is map) returns ma
         "numSides" : numSides,
         "startCircumradius" : startCircumradius,
         "endCircumradius" : endCircumradius,
+        "height" : height,
+        "remainingTransform" : remainingTransform
+    };
+}
+
+// ============ Circle Data Extraction ============
+
+function getCircleData(context is Context, id is Id, definition is map) returns map
+{
+    verifyNoMesh(context, definition, "edge");
+
+    const remainingTransform = getRemainderPatternTransform(context, { "references" : definition.edge });
+
+    var edge;
+    try silent
+    {
+        edge = evCurveDefinition(context, { "edge" : definition.edge, "returnBSplinesAsOther" : true });
+    }
+    catch
+    {
+        throw regenError(ErrorStringEnum.HELIX_INPUT_CIRCLE, ["edge"]);
+    }
+
+    verify(edge is Circle, ErrorStringEnum.HELIX_INPUT_CIRCLE, { "faultyParameters" : ["edge"] });
+
+    var localCoordSys = edge.coordSystem;
+    if (definition.oppositeDirection)
+    {
+        localCoordSys.zAxis = -localCoordSys.zAxis;
+    }
+
+    localCoordSys = coordSystem(alignCanonically(context, plane(localCoordSys)));
+
+    const numSides = definition.numSides;
+
+    var height = 0 * meter;
+    if (definition.pathType == PathType.TURNS_PITCH)
+    {
+        height = definition.revolutions * definition.helicalPitch;
+    }
+    else if (definition.endType == EndType.HEIGHT)
+    {
+        height = definition.height;
+    }
+    else
+    {
+        const endPtWorld = evVertexPoint(context, { "vertex" : definition.endPoint });
+        const endPtLocal = fromWorld(localCoordSys, endPtWorld);
+        height = abs(endPtLocal[2]);
+    }
+
+    return {
+        "localCoordSys" : localCoordSys,
+        "numSides" : numSides,
+        "startCircumradius" : edge.radius,
+        "endCircumradius" : edge.radius,
         "height" : height,
         "remainingTransform" : remainingTransform
     };
