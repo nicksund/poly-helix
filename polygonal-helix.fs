@@ -237,10 +237,43 @@ export function polyHelixManipulatorChange(context is Context, definition is map
     return definition;
 }
 
-// ============ Editing Logic (stub) ============
+// ============ Editing Logic ============
 
 export function polyHelixEditingLogic(context is Context, id is Id, oldDefinition is map, definition is map) returns map
 {
+    if (oldDefinition == {})
+    {
+        const faces = qEntityFilter(definition.initEntities, EntityType.FACE);
+        const lines = qGeometry(definition.initEntities, GeometryType.LINE);
+        const mates = qBodyType(definition.initEntities, BodyType.MATE_CONNECTOR);
+        const circles = qGeometry(definition.initEntities, GeometryType.CIRCLE);
+        const arcs = qGeometry(definition.initEntities, GeometryType.ARC);
+        const circularEdges = qUnion([circles, arcs]);
+
+        if (evaluateQueryCount(context, faces) == 1)
+        {
+            definition.axisType = AxisType.SURFACE;
+            definition.entities = faces;
+        }
+        else if (evaluateQueryCount(context, circularEdges) == 1)
+        {
+            definition.axisType = AxisType.CIRCLE;
+            definition.edge = circularEdges;
+        }
+        else if (evaluateQueryCount(context, lines) == 1)
+        {
+            definition.axisType = AxisType.AXIS;
+            definition.axis = lines;
+        }
+        else if (evaluateQueryCount(context, mates) == 1)
+        {
+            definition.axisType = AxisType.AXIS;
+            definition.axis = mates;
+        }
+
+        definition.initEntities = qNothing();
+    }
+
     return definition;
 }
 
