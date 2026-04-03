@@ -237,7 +237,11 @@ export function polyHelixEditingLogic(context is Context, id is Id, oldDefinitio
 function doPolygonalHelix(context is Context, id is Id, definition is map)
 {
     var data;
-    if (definition.axisType == AxisType.AXIS)
+    if (definition.axisType == AxisType.SURFACE)
+    {
+        data = getSurfaceData(context, id, definition);
+    }
+    else if (definition.axisType == AxisType.AXIS)
     {
         data = getAxisData(context, id, definition);
     }
@@ -247,7 +251,7 @@ function doPolygonalHelix(context is Context, id is Id, definition is map)
     }
     else
     {
-        throw regenError("Surface mode is not yet supported");
+        throw regenError("Unsupported axis type");
     }
 
     var height is ValueWithUnits = data.height;
@@ -414,6 +418,172 @@ function getCircleData(context is Context, id is Id, definition is map) returns 
         "numSides" : numSides,
         "startCircumradius" : edge.radius,
         "endCircumradius" : edge.radius,
+        "height" : height,
+        "remainingTransform" : remainingTransform
+    };
+}
+
+// ============ Surface Data Extraction ============
+
+function getSurfaceData(context is Context, id is Id, definition is map) returns map
+{
+    verifyNoMesh(context, definition, "entities");
+
+    const remainingTransform = getRemainderPatternTransform(context, { "references" : definition.entities });
+
+    try silent
+    {
+        evPlane(context, { "face" : definition.entities });
+    }
+    catch
+    {
+        throw regenError("Select a planar side face of a prism", { "faultyParameters" : ["entities"] });
+    }
+
+    const faceEdges = evaluateQuery(context, qAdjacent(definition.entities, AdjacencyType.EDGE, EntityType.EDGE));
+    verify(size(faceEdges) >= 3, "Select a side face of a prism", { "faultyParameters" : ["entities"] });
+
+    var directions is array = [];
+    var dirLengths is array = [];
+    for (var e in faceEdges)
+    {
+        try silent
+        {
+            const curve = evCurveDefinition(context, { "edge" : e, "returnBSplinesAsOther" : true });
+            if (curve is Line)
+            {
+                const edgeLen = evLength(context, { "entities" : e });
+                var isNew = true;
+                for (var i = 0; i < size(directions); i += 1)
+                {
+                    if (abs(dot(directions[i], curve.direction)) > 0.99)
+                    {
+                        isNew = false;
+                    }
+                }
+                if (isNew)
+                {
+                    directions = append(directions, curve.direction);
+                    dirLengths = append(dirLengths, edgeLen);
+                }
+            }
+        }
+    }
+
+    verify(size(directions) == 2, "Select a side face of a prism", { "faultyParameters" : ["entities"] });
+
+    const body = qOwnerBody(definition.entities);
+    const allFaces = evaluateQuery(context, qOwnedByBody(body, EntityType.FACE));
+
+    var endFaceCounts is array = [0, 0];
+    var endFaceSets is array = [[], []];
+    for (var di = 0; di < 2; di += 1)
+    {
+        for (var f in allFaces)
+        {
+            try silent
+            {
+                const pl = evPlane(context, { "face" : f });
+                if (abs(dot(pl.normal, directions[di])) > 0.99)
+                {
+                    endFaceCounts[di] = endFaceCounts[di] + 1;
+                    endFaceSets[di] = append(endFaceSets[di], f);
+                }
+            }
+        }
+    }
+
+    var axisIndex = -1;
+    if (endFaceCounts[0] == 2 && endFaceCounts[1] != 2)
+    {
+        axisIndex = 0;
+    }
+    else if (endFaceCounts[1] == 2 && endFaceCounts[0] != 2)
+    {
+        axisIndex = 1;
+    }
+    else if (endFaceCounts[0] == 2 && endFaceCounts[1] == 2)
+    {
+        axisIndex = (dirLengths[0] > dirLengths[1]) ? 0 : 1;
+    }
+
+    verify(axisIndex >= 0, "Select a side face of a prism", { "faultyParameters" : ["entities"] });
+
+    const heightDirection = directions[axisIndex];
+    const endFaces = endFaceSets[axisIndex];
+
+    const endFace1 = endFaces[0];
+    const endFace2 = endFaces[1];
+
+    const endVertices1 = evaluateQuery(context, qAdjacent(endFace1, AdjacencyType.VERTEX, EntityType.VERTEX));
+    const endVertices2 = evaluateQuery(context, qAdjacent(endFace2, AdjacencyType.VERTEX, EntityType.VERTEX));
+
+    const numSides = size(endVertices1);
+    verify(numSides >= 3, "Select a side face of a prism", { "faultyParameters" : ["entities"] });
+
+    var centroid1 = vector(0, 0, 0) * meter;
+    var vertexPositions1 is array = [];
+    for (var v in endVertices1)
+    {
+        const pt = evVertexPoint(context, { "vertex" : v });
+        vertexPositions1 = append(vertexPositions1, pt);
+        centroid1 = centroid1 + pt;
+    }
+    centroid1 = centroid1 / size(endVertices1);
+
+    var startCircumradius = 0 * meter;
+    for (var pt in vertexPositions1)
+    {
+        startCircumradius = startCircumradius + norm(pt - centroid1);
+    }
+    startCircumradius = startCircumradius / size(endVertices1);
+
+    var centroid2 = vector(0, 0, 0) * meter;
+    var vertexPositions2 is array = [];
+    for (var v in endVertices2)
+    {
+        const pt = evVertexPoint(context, { "vertex" : v });
+        vertexPositions2 = append(vertexPositions2, pt);
+        centroid2 = centroid2 + pt;
+    }
+    centroid2 = centroid2 / size(endVertices2);
+
+    var endCircumradius = 0 * meter;
+    for (var pt in vertexPositions2)
+    {
+        endCircumradius = endCircumradius + norm(pt - centroid2);
+    }
+    endCircumradius = endCircumradius / size(endVertices2);
+
+    const height = abs(dot(centroid2 - centroid1, heightDirection));
+
+    var origin = centroid1;
+    var zAxis = heightDirection;
+    if (dot(centroid2 - centroid1, heightDirection) < 0 * meter)
+    {
+        origin = centroid2;
+        const tempR = startCircumradius;
+        startCircumradius = endCircumradius;
+        endCircumradius = tempR;
+    }
+
+    if (definition.oppositeDirection)
+    {
+        const tempR = startCircumradius;
+        startCircumradius = endCircumradius;
+        endCircumradius = tempR;
+        origin = origin + height * zAxis;
+        zAxis = -zAxis;
+    }
+
+    var localCoordSys = coordSystem(origin, perpendicularVector(zAxis), zAxis);
+    localCoordSys = coordSystem(alignCanonically(context, plane(localCoordSys)));
+
+    return {
+        "localCoordSys" : localCoordSys,
+        "numSides" : numSides,
+        "startCircumradius" : startCircumradius,
+        "endCircumradius" : endCircumradius,
         "height" : height,
         "remainingTransform" : remainingTransform
     };
