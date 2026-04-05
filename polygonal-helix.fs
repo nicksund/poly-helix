@@ -726,8 +726,6 @@ function generatePolygonalHelix(context is Context, id is Id, localCoordSys is C
                 const prevEdgeDir = prevEdgeVec / norm(prevEdgeVec);
                 const prevTIn = v0 - prevEdgeDir * tangentDist;
 
-                // Rational quadratic B-spline: 3 control points [prevTIn, v0, tOut]
-                // with weights [1, cos(PI/N), 1] produces an exact circular arc
                 opCreateBSplineCurve(context, id + ("arc" ~ segmentIndex), {
                         "bSplineCurve" : bSplineCurve({
                                 "degree" : 2,
@@ -739,48 +737,19 @@ function generatePolygonalHelix(context is Context, id is Id, localCoordSys is C
                 segmentIndex += 1;
             }
 
-            // Straight line segment between tangent points
-            if (norm(tIn - tOut) > 1e-9 * meter)
+            // Straight segment:
+            // First edge starts at vertex 0 (no preceding arc)
+            // Last edge ends at final vertex (no trailing arc)
+            // Middle edges go between tangent points
+            const segStart = (i == 0) ? v0 : tOut;
+            const segEnd = (i == totalEdges - 1) ? v1 : tIn;
+
+            if (norm(segEnd - segStart) > 1e-9 * meter)
             {
                 opFitSpline(context, id + ("edge" ~ segmentIndex), {
-                        "points" : [tOut, tIn]
+                        "points" : [segStart, segEnd]
                 });
                 segmentIndex += 1;
-            }
-        }
-
-        // Final arc at the last vertex
-        if (totalEdges > 1)
-        {
-            const lastIdx = totalEdges;
-            const vLast = allVertices[lastIdx];
-            const vPrev = allVertices[lastIdx - 1];
-            const prevEdgeVec = vLast - vPrev;
-            const prevEdgeDir = prevEdgeVec / norm(prevEdgeVec);
-            const prevTIn = vLast - prevEdgeDir * tangentDist;
-
-            // Check if there's a next edge to form an arc with
-            if (totalEdges >= numSides)
-            {
-                // Compute the would-be next edge direction to create the final arc
-                const nextVI = (lastIdx + 1) % numSides;
-                const hFrac = lastIdx / totalEdges;
-                const currentRadius = startCircumradius + (endCircumradius - startCircumradius) * hFrac;
-                const nextDir = vertexDirs[nextVI];
-                const nextLocalPt = vector(nextDir[0] * currentRadius, nextDir[1] * currentRadius, heightPerEdge * (lastIdx + 1));
-                const nextWorld = toWorld(localCoordSys, nextLocalPt);
-                const nextEdgeVec = nextWorld - vLast;
-                const nextEdgeDir = nextEdgeVec / norm(nextEdgeVec);
-                const tOut = vLast + nextEdgeDir * tangentDist;
-
-                opCreateBSplineCurve(context, id + ("arc" ~ segmentIndex), {
-                        "bSplineCurve" : bSplineCurve({
-                                "degree" : 2,
-                                "isPeriodic" : false,
-                                "controlPoints" : [prevTIn, vLast, tOut],
-                                "weights" : [1, arcWeight, 1]
-                        })
-                });
             }
         }
     }
