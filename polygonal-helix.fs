@@ -658,7 +658,7 @@ function getSurfaceData(context is Context, id is Id, definition is map) returns
 // ============ Polygon Helix Generation ============
 
 // Generates exact polygonal helix geometry using line segments for edges
-// and 3-point arc splines for filleted corners.
+// and rational quadratic B-spline arcs (exact circular arcs) for filleted corners.
 function generatePolygonalHelix(context is Context, id is Id, localCoordSys is CoordSystem,
     numSides is number, startCircumradius is ValueWithUnits, endCircumradius is ValueWithUnits,
     height is ValueWithUnits, revolutions is number, startAngle is ValueWithUnits,
@@ -690,55 +690,51 @@ function generatePolygonalHelix(context is Context, id is Id, localCoordSys is C
         allVertices = append(allVertices, toWorld(localCoordSys, localPt));
     }
 
-    // Compute side length and effective corner radius
-    const sideLength = 2 * startCircumradius * sin(PI / numSides * radian);
+    // Compute effective corner radius (clamped to inradius)
     const maxCR = startCircumradius * cos(PI / numSides * radian);
     const effectiveCR = min(cornerRadius, maxCR);
 
     if (effectiveCR > 0 * millimeter)
     {
-        // With corner rounding: tangent distance along edge from vertex
-        const interiorAngle = PI * (1 - 2.0 / numSides) * radian;
-        const tangentDist = effectiveCR / tan(interiorAngle / 2);
+        // Tangent distance along each edge from the vertex to the tangent point
+        const halfInterior = (PI / 2 - PI / numSides) * radian;
+        const tangentDist = effectiveCR * tan(halfInterior);
 
-        // Generate segments: for each edge, create a line between tangent points,
-        // and for each vertex, create an arc between the incoming and outgoing tangent points.
+        // Weight for the rational quadratic B-spline: cos(half of the arc's sweep angle)
+        // The arc sweeps through the exterior angle = 2*PI/N, so half = PI/N
+        const arcWeight = cos(PI / numSides * radian);
+
         var segmentIndex is number = 0;
 
         for (var i = 0; i < totalEdges; i += 1)
         {
             const v0 = allVertices[i];
             const v1 = allVertices[i + 1];
-
-            // Edge direction and length
             const edgeVec = v1 - v0;
             const edgeLen = norm(edgeVec);
             const edgeDir = edgeVec / edgeLen;
 
             // Tangent points on this edge
-            const tOut = v0 + edgeDir * tangentDist; // outgoing tangent from vertex i
-            const tIn = v1 - edgeDir * tangentDist;  // incoming tangent to vertex i+1
+            const tOut = v0 + edgeDir * tangentDist;
+            const tIn = v1 - edgeDir * tangentDist;
 
             // Arc at vertex i (between previous edge's tIn and this edge's tOut)
             if (i > 0)
             {
-                // Previous edge's incoming tangent point
                 const vPrev = allVertices[i - 1];
                 const prevEdgeVec = v0 - vPrev;
                 const prevEdgeDir = prevEdgeVec / norm(prevEdgeVec);
                 const prevTIn = v0 - prevEdgeDir * tangentDist;
 
-                // Create arc through 3 points: prevTIn, vertex (pulled inward), tOut
-                // The midpoint of the arc is on the bisector at distance (circumradius - cornerRadius) from axis
-                const hFrac = i / totalEdges;
-                const currentRadius = startCircumradius + (endCircumradius - startCircumradius) * hFrac;
-                const vi = i % numSides;
-                const arcMidRadius = currentRadius - effectiveCR * (1 - cos(PI / numSides * radian));
-                const arcMidLocal = vector(vertexDirs[vi][0] * arcMidRadius, vertexDirs[vi][1] * arcMidRadius, heightPerEdge * i);
-                const arcMidWorld = toWorld(localCoordSys, arcMidLocal);
-
-                opFitSpline(context, id + ("arc" ~ segmentIndex), {
-                        "points" : [prevTIn, arcMidWorld, tOut]
+                // Rational quadratic B-spline: 3 control points [prevTIn, v0, tOut]
+                // with weights [1, cos(PI/N), 1] produces an exact circular arc
+                opCreateBSplineCurve(context, id + ("arc" ~ segmentIndex), {
+                        "bSplineCurve" : bSplineCurve({
+                                "degree" : 2,
+                                "isPeriodic" : false,
+                                "controlPoints" : [prevTIn, v0, tOut],
+                                "weights" : [1, arcWeight, 1]
+                        })
                 });
                 segmentIndex += 1;
             }
@@ -753,7 +749,7 @@ function generatePolygonalHelix(context is Context, id is Id, localCoordSys is C
             }
         }
 
-        // Final arc at last vertex (if we have a full revolution ending at a vertex)
+        // Final arc at the last vertex
         if (totalEdges > 1)
         {
             const lastIdx = totalEdges;
@@ -763,7 +759,6 @@ function generatePolygonalHelix(context is Context, id is Id, localCoordSys is C
             const prevEdgeDir = prevEdgeVec / norm(prevEdgeVec);
             const prevTIn = vLast - prevEdgeDir * tangentDist;
 
-            // Just end at the tangent point with a final short segment to the last vertex
             opFitSpline(context, id + ("end" ~ segmentIndex), {
                     "points" : [prevTIn, vLast]
             });
@@ -779,13 +774,6 @@ function generatePolygonalHelix(context is Context, id is Id, localCoordSys is C
             });
         }
     }
-}
-
-// ============ Math Helpers ============
-
-function sideLengthFromCircumradius(circumradius is ValueWithUnits, numSides is number) returns ValueWithUnits
-{
-    return 2 * circumradius * sin(PI / numSides * radian);
 }
 
 // ============ Construction Profiles ============
