@@ -9,10 +9,10 @@ const POLY_HELIX_TURN_BOUNDS =
     (unitless) : [1e-5, 4, 1000]
 } as RealBoundSpec;
 
-const POLY_CORNER_RADIUS_BOUNDS =
+const POLY_CORNER_BOUNDS =
 {
-    (millimeter) : [0, 0, 100]
-} as LengthBoundSpec;
+    (unitless) : [0, 0, 100]
+} as RealBoundSpec;
 
 const POLY_NUM_SIDES_BOUNDS =
 {
@@ -183,8 +183,8 @@ export const polygonalHelix = defineFeature(function(context is Context, id is I
         annotation { "Name" : "Handedness" }
         definition.handedness is Direction;
 
-        annotation { "Name" : "Corner radius" }
-        isLength(definition.cornerRadius, POLY_CORNER_RADIUS_BOUNDS);
+        annotation { "Name" : "Corner %" }
+        isReal(definition.cornerPct, POLY_CORNER_BOUNDS);
 
         annotation { "Name" : "Show start and end profiles" }
         definition.showStartEndProfiles is boolean;
@@ -343,7 +343,7 @@ function doPolygonalHelix(context is Context, id is Id, definition is map)
     // Generate exact polygon helix geometry
     generatePolygonalHelix(context, id, data.localCoordSys, data.numSides,
         data.startCircumradius, data.endCircumradius, height, revolutions,
-        startAngle, definition.handedness, definition.cornerRadius);
+        startAngle, definition.handedness, definition.cornerPct);
 
     // Construction profiles
     if (definition.showStartEndProfiles && isTopLevelId(id))
@@ -662,7 +662,7 @@ function getSurfaceData(context is Context, id is Id, definition is map) returns
 function generatePolygonalHelix(context is Context, id is Id, localCoordSys is CoordSystem,
     numSides is number, startCircumradius is ValueWithUnits, endCircumradius is ValueWithUnits,
     height is ValueWithUnits, revolutions is number, startAngle is ValueWithUnits,
-    handedness is Direction, cornerRadius is ValueWithUnits)
+    handedness is Direction, cornerPct is number)
 {
     const sign = (handedness == Direction.CW) ? -1 : 1;
     const totalEdges = round(revolutions * numSides);
@@ -690,15 +690,12 @@ function generatePolygonalHelix(context is Context, id is Id, localCoordSys is C
         allVertices = append(allVertices, toWorld(localCoordSys, localPt));
     }
 
-    // Compute effective corner radius (clamped to inradius)
-    const maxCR = startCircumradius * cos(PI / numSides * radian);
-    const effectiveCR = min(cornerRadius, maxCR);
-
-    if (effectiveCR > 0 * millimeter)
+    if (cornerPct > 0)
     {
-        // Tangent distance along each edge from the vertex to the tangent point
-        const halfInterior = (PI / 2 - PI / numSides) * radian;
-        const tangentDist = effectiveCR * tan(halfInterior);
+
+        // Corner % determines tangent distance as a fraction of half the edge length.
+        // At 100%, fillets from adjacent corners meet at the midpoint.
+        const cornerFrac = cornerPct / 100;
 
         // Weight for the rational quadratic B-spline: cos(half of the arc's sweep angle)
         // The arc sweeps through the exterior angle = 2*PI/N, so half = PI/N
@@ -714,6 +711,9 @@ function generatePolygonalHelix(context is Context, id is Id, localCoordSys is C
             const edgeLen = norm(edgeVec);
             const edgeDir = edgeVec / edgeLen;
 
+            // Tangent distance scales with the current edge length
+            const tangentDist = edgeLen * 0.5 * cornerFrac;
+
             // Tangent points on this edge
             const tOut = v0 + edgeDir * tangentDist;
             const tIn = v1 - edgeDir * tangentDist;
@@ -723,9 +723,13 @@ function generatePolygonalHelix(context is Context, id is Id, localCoordSys is C
             {
                 const vPrev = allVertices[i - 1];
                 const prevEdgeVec = v0 - vPrev;
-                const prevEdgeDir = prevEdgeVec / norm(prevEdgeVec);
-                const prevTIn = v0 - prevEdgeDir * tangentDist;
+                const prevEdgeLen = norm(prevEdgeVec);
+                const prevEdgeDir = prevEdgeVec / prevEdgeLen;
+                const prevTangentDist = prevEdgeLen * 0.5 * cornerFrac;
+                const prevTIn = v0 - prevEdgeDir * prevTangentDist;
 
+                // Rational quadratic B-spline: 3 control points [prevTIn, v0, tOut]
+                // with weights [1, cos(PI/N), 1] produces an exact circular arc
                 opCreateBSplineCurve(context, id + ("arc" ~ segmentIndex), {
                         "bSplineCurve" : bSplineCurve({
                                 "degree" : 2,
@@ -737,21 +741,16 @@ function generatePolygonalHelix(context is Context, id is Id, localCoordSys is C
                 segmentIndex += 1;
             }
 
-            // Straight segment:
-            // First edge starts at vertex 0 (no preceding arc)
-            // Last edge ends at final vertex (no trailing arc)
-            // Middle edges go between tangent points
-            const segStart = (i == 0) ? v0 : tOut;
-            const segEnd = (i == totalEdges - 1) ? v1 : tIn;
-
-            if (norm(segEnd - segStart) > 1e-9 * meter)
+            // Straight line segment between tangent points
+            if (norm(tIn - tOut) > 1e-9 * meter)
             {
                 opFitSpline(context, id + ("edge" ~ segmentIndex), {
-                        "points" : [segStart, segEnd]
+                        "points" : [tOut, tIn]
                 });
                 segmentIndex += 1;
             }
         }
+
     }
     else
     {
