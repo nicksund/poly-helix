@@ -759,9 +759,29 @@ function generatePolygonalHelix(context is Context, id is Id, localCoordSys is C
             const prevEdgeDir = prevEdgeVec / norm(prevEdgeVec);
             const prevTIn = vLast - prevEdgeDir * tangentDist;
 
-            opFitSpline(context, id + ("end" ~ segmentIndex), {
-                    "points" : [prevTIn, vLast]
-            });
+            // Check if there's a next edge to form an arc with
+            if (totalEdges >= numSides)
+            {
+                // Compute the would-be next edge direction to create the final arc
+                const nextVI = (lastIdx + 1) % numSides;
+                const hFrac = lastIdx / totalEdges;
+                const currentRadius = startCircumradius + (endCircumradius - startCircumradius) * hFrac;
+                const nextDir = vertexDirs[nextVI];
+                const nextLocalPt = vector(nextDir[0] * currentRadius, nextDir[1] * currentRadius, heightPerEdge * (lastIdx + 1));
+                const nextWorld = toWorld(localCoordSys, nextLocalPt);
+                const nextEdgeVec = nextWorld - vLast;
+                const nextEdgeDir = nextEdgeVec / norm(nextEdgeVec);
+                const tOut = vLast + nextEdgeDir * tangentDist;
+
+                opCreateBSplineCurve(context, id + ("arc" ~ segmentIndex), {
+                        "bSplineCurve" : bSplineCurve({
+                                "degree" : 2,
+                                "isPeriodic" : false,
+                                "controlPoints" : [prevTIn, vLast, tOut],
+                                "weights" : [1, arcWeight, 1]
+                        })
+                });
+            }
         }
     }
     else
