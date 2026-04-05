@@ -1,5 +1,6 @@
 FeatureScript 2260;
 import(path : "onshape/std/common.fs", version : "2260.0");
+export import(path : "onshape/std/helix.fs", version : "2260.0");
 
 // ============ Constants ============
 
@@ -250,22 +251,22 @@ export function polyHelixEditingLogic(context is Context, id is Id, oldDefinitio
         const arcs = qGeometry(definition.initEntities, GeometryType.ARC);
         const circularEdges = qUnion([circles, arcs]);
 
-        if (evaluateQueryCount(context, faces) == 1)
+        if (size(evaluateQuery(context, faces)) == 1)
         {
             definition.axisType = AxisType.SURFACE;
             definition.entities = faces;
         }
-        else if (evaluateQueryCount(context, circularEdges) == 1)
+        else if (size(evaluateQuery(context, circularEdges)) == 1)
         {
             definition.axisType = AxisType.CIRCLE;
             definition.edge = circularEdges;
         }
-        else if (evaluateQueryCount(context, lines) == 1)
+        else if (size(evaluateQuery(context, lines)) == 1)
         {
             definition.axisType = AxisType.AXIS;
             definition.axis = lines;
         }
-        else if (evaluateQueryCount(context, mates) == 1)
+        else if (size(evaluateQuery(context, mates)) == 1)
         {
             definition.axisType = AxisType.AXIS;
             definition.axis = mates;
@@ -330,7 +331,7 @@ function doPolygonalHelix(context is Context, id is Id, definition is map)
         height = definition.revolutions * definition.helicalPitch;
     }
 
-    var revolutions is number;
+    var revolutions is number = 0;
     if (definition.pathType == PathType.TURNS || definition.pathType == PathType.TURNS_PITCH)
     {
         revolutions = definition.revolutions;
